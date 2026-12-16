@@ -2,15 +2,10 @@ name: auto check
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
-    paths-ignore:
-      - 'README.md'
-      - 'imgs/'
-  schedule:
-    - cron: '0 0,4,12 * * *'
-  watch:
-    types: started
+  # GLaDOS 返回 code 6，提示机器人签到会扣分。暂停自动触发，保留手动入口。
+  # 原定时配置（北京时间 08:00、12:00、20:00）：
+  # schedule:
+  #   - cron: '0 0,4,12 * * *'
 
 jobs:
   build:
