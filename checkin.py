@@ -70,7 +70,7 @@ def log_method(func):
             result = func(self, *args, **kwargs)
             return result
         except Exception as e:
-            logger.error(f"{LogEmoji.COOKIE}[{self.cookie_index}] {LogEmoji.DOMAIN}[{self.domain}] {LogEmoji.ERROR} {method_name} 执行失败: {e}")
+            logger.error(f"{LogEmoji.COOKIE}[{self.cookie_index}] {LogEmoji.DOMAIN}[{self.domain}] {LogEmoji.ERROR} {method_name} 执行失败: {type(e).__name__}")
 
             DEFAULT_ERRORS = {
                 "checkin": {"status": "签到失败", "points": "0", "message": ""},
@@ -83,7 +83,7 @@ def log_method(func):
                 error_template = DEFAULT_ERRORS[method_name]
                 if isinstance(error_template, dict):
                     error_result = error_template.copy()
-                    error_result["message"] = f"执行失败: {e}"
+                    error_result["message"] = f"执行失败: {type(e).__name__}"
                     return error_result
                 return error_template
             raise
@@ -246,11 +246,11 @@ class API:
                 return None
 
             if not response.ok:
-                self._log("warning", LogEmoji.WARNING, f"向 {url} 发起的请求失败，状态码 {response.status_code}。响应内容: {response.text}", force=True)
+                self._log("warning", LogEmoji.WARNING, f"向 {url} 发起的请求失败，状态码 {response.status_code}。", force=True)
                 return None
             return response
         except requests.exceptions.RequestException as e:
-            self._log("error", LogEmoji.ERROR, f"向 {url} 发起请求时发生网络错误: {e}", force=True)
+            self._log("error", LogEmoji.ERROR, f"向 {url} 发起请求时发生网络错误: {type(e).__name__}", force=True)
             return None
 
     def _get_checkin_data(self) -> Dict[str, str]:
@@ -466,6 +466,11 @@ class Checker:
             checkin_result = api.checkin(cookie)
             result.status = checkin_result["status"]
             result.code = checkin_result.get("code", CheckinStatus.FAILURE)
+            result.points = checkin_result["points"]
+            if result.code == CheckinStatus.FAILURE:
+                if str(checkin_result.get("message", "")).strip().lower() in ("没有权限", "no permission"):
+                    self._log(cookie_idx, domain, LogEmoji.FAIL, "登录验证失败，请检查 GLADOS_COOKIES。", force=True)
+                return result
 
             # 3. 获取积分
             self._log(cookie_idx, domain, LogEmoji.POINTS, "查询总积分")
@@ -483,6 +488,14 @@ class Checker:
             result.exchange = api.exchange(cookie, self.config.exchange_plan, required_points)
 
         return result
+
+    def failed_accounts(self) -> List[int]:
+        """同一账号在任一域名签到成功或已签到即算完成。"""
+        completed = {
+            result.cookie_index for result in self.results
+            if result.code in (CheckinStatus.SUCCESS, CheckinStatus.REPEAT)
+        }
+        return [i for i in range(1, len(self.config.cookies_list) + 1) if i not in completed]
 
     def get_results(self) -> List[Dict[str, str]]:
         """获取所有结果"""
@@ -519,8 +532,10 @@ class Checker:
 logger = init_logger()
 
 
-def main():
-    """主函数"""
+def main() -> int:
+    """向任务调度器报告签到结果。"""
+    config = None
+    exit_code = 1
     try:
         # 1. 加载配置
         logger.info(f"{LogEmoji.START} 步骤 1: 加载配置")
@@ -529,6 +544,7 @@ def main():
         if not config.cookies_list:
             logger.error(f"{LogEmoji.ERROR} 未找到有效的 Cookie, 退出程序。")
             title, content = "# 未找到 cookies!", ""
+            print("::error::未配置 GLADOS_COOKIES，请检查仓库 Actions 密钥。")
         else:
             # 2. 执行签到
             logger.info(f"{LogEmoji.START} 步骤 2: 执行签到")
@@ -539,6 +555,11 @@ def main():
             logger.info(f"{LogEmoji.START} 步骤 3: 格式化结果")
             title, content, log_content = checker.format_results()
             logger.info(f"\n{LogEmoji.END}========== 签到总结 ==========\n{title}\n{log_content}")
+            failed = checker.failed_accounts()
+            if failed:
+                print(f"::error::账号 {failed} 在所有域名均未签到成功，请检查 GLADOS_COOKIES 和上方日志。")
+            else:
+                exit_code = 0
 
     except Exception as e:
         logger.error(f"{LogEmoji.ERROR} 主程序执行过程中发生未预期的错误: {e}")
@@ -546,10 +567,11 @@ def main():
 
     # 4. 发送推送
     logger.info(f"{LogEmoji.START} 步骤 4: 发送推送")
-    push_service = PushService(config if "config" in locals() else "")
-    push_service.send(title, content)
-    logger.info(f"{LogEmoji.END} 签到完成")
+    if config is not None:
+        PushService(config).send(title, content)
+    logger.info(f"{LogEmoji.END} 签到流程结束")
+    return exit_code
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
